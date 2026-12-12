@@ -417,6 +417,56 @@ async def test_unicode_separator(make_transcript: Factory, before: str, after: s
     await t.finish(("user", joined))
 
 
+@pytest.mark.parametrize("parts", [("12345",), ("12", "345"), ("1", "2", "345")])
+@pytest.mark.parametrize("ack_end", [400, 700])
+async def test_separator_only_applies_when_user_resumes(
+    make_transcript: Factory, parts: tuple[str, ...], ack_end: int
+) -> None:
+    t = make_transcript()
+    await t.feed(fragment("user", "My code is", 0), fragment("assistant", "mhm", 200, ack_end))
+    # Keep the same 600 ms of speech regardless of how the transcript is split.
+    duration = 600 // len(parts)
+    for index, part in enumerate(parts):
+        start = 400 + index * duration
+        await t.feed(fragment("user", part, start, start + duration))
+    await t.finish(("user", "My code is 12345"))
+
+
+@pytest.mark.parametrize("input_first", [True, False])
+async def test_acknowledgment_ending_with_first_resumed_delta(make_transcript: Factory, input_first: bool) -> None:
+    t = make_transcript()
+    await t.feed(fragment("user", "My code is", 0), fragment("assistant", "m", 200))
+    pair = [fragment("user", "12", 400), fragment("assistant", "hm", 400)]
+    await t.feed(*(pair if input_first else pair[::-1]), fragment("user", "345", 600))
+    await t.finish(("user", "My code is 12345"))
+
+
+@pytest.mark.parametrize("ack_end", [399, 400, 401])
+async def test_first_resume_after_overlapping_acknowledgment(make_transcript: Factory, ack_end: int) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Tell me", 0, 400),
+        fragment("assistant", "mhm", 200, ack_end),
+        fragment("user", "more", 500),
+    )
+    await t.finish(("user", "Tell me more"))
+
+
+@pytest.mark.parametrize("ack_end", [599, 600, 601])
+async def test_another_interruption_can_add_a_new_separator(make_transcript: Factory, ack_end: int) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, ack_end),
+        fragment("user", "two", 400),
+        fragment("assistant", "okay", 600),
+        fragment("user", "now", 800),
+    )
+    await close(t.grouper)
+    user_text = [item.segment.text for item in t.recording.closed if item.segment.speaker == "user"]
+    assert user_text == ["Order two now"]
+
+
 @pytest.mark.parametrize("gap", [499, 500, 501])
 async def test_turn_separation_boundary(make_transcript: Factory, gap: int) -> None:
     t = make_transcript()

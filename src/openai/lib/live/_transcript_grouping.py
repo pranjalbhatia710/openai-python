@@ -55,6 +55,7 @@ class _Turn:
     previous_id: str | None = None
     emitted: bool = False
     can_drop_as_backchannel: bool = True
+    last_resume_ms: int | None = None
 
 
 class TranscriptGrouping:
@@ -148,8 +149,16 @@ class TranscriptGrouping:
             self._current = self._new_turn(fragment)
             return self._emit(self._current)
         if fragment.speaker == self._current.speaker:
-            self._append(self._current, fragment, self._buffered is not None)
+            # Only the first delta after an interruption needs a separator.
+            separate = self._buffered is not None and self._current.last_resume_ms is None
+            if self._buffered is not None:
+                self._current.last_resume_ms = fragment.start_ms
+            self._append(self._current, fragment, separate)
             return self._emit(self._current)
+        # A simultaneous acknowledgment can be processed after the resumed
+        # speech. Only a later interruption should insert another separator.
+        if self._current.last_resume_ms != fragment.start_ms:
+            self._current.last_resume_ms = None
         if self._current.speaker == "user" and self._user_continued():
             self._buffered = None
         separation = fragment.start_ms - self._current.end_ms
