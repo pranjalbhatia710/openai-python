@@ -21,6 +21,10 @@ def validated_options(options: TranscriptGrouperOptions) -> TranscriptGrouperOpt
         if field.name == "additional_acknowledgments":
             continue
         value = getattr(options, field.name)
+        if field.name == "preserve_delta_spacing":
+            if not isinstance(value, bool):
+                raise OpenAIError("preserve_delta_spacing must be a boolean")
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_TIMEOUT_MS:
             raise OpenAIError(f"{field.name} must be a finite number between 0 and {MAX_TIMEOUT_MS}")
     return options

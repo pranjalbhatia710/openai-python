@@ -67,6 +67,7 @@ def _options(
     backchannel_max_duration_ms: float | None,
     backchannel_isolation_ms: float | None,
     additional_acknowledgments: Sequence[str] | None,
+    preserve_delta_spacing: bool,
 ) -> TranscriptGrouperOptions:
     return TranscriptGrouperOptions(
         500 if min_turn_separation_ms is None else min_turn_separation_ms,
@@ -74,6 +75,7 @@ def _options(
         1000 if backchannel_max_duration_ms is None else backchannel_max_duration_ms,
         2000 if backchannel_isolation_ms is None else backchannel_isolation_ms,
         tuple(additional_acknowledgments or ()),
+        preserve_delta_spacing=preserve_delta_spacing,
     )
 
 
@@ -87,6 +89,8 @@ class TranscriptGrouper(_BaseTranscriptGrouper[None]):
     additional_acknowledgments extends the built-in phrases using the same timing
     thresholds. Phrases are copied at construction and normalized like transcript
     text: case, hyphens, whitespace, and surrounding punctuation are normalized.
+    Set preserve_delta_spacing=True to keep the supplied spacing when speech
+    resumes after an interruption. This leaves acknowledgment suppression intact.
 
     Use one instance per session. Call close() on disconnect or use a with block;
     the grouper never owns, closes or reconnects your transport. Delayed delivery
@@ -105,6 +109,7 @@ class TranscriptGrouper(_BaseTranscriptGrouper[None]):
         backchannel_max_duration_ms: float | None = None,
         backchannel_isolation_ms: float | None = None,
         additional_acknowledgments: Sequence[str] | None = None,
+        preserve_delta_spacing: bool = False,
     ) -> None:
         super().__init__(
             _options(
@@ -113,6 +118,7 @@ class TranscriptGrouper(_BaseTranscriptGrouper[None]):
                 backchannel_max_duration_ms,
                 backchannel_isolation_ms,
                 additional_acknowledgments,
+                preserve_delta_spacing,
             )
         )
         self._lock = threading.Lock()
@@ -193,6 +199,8 @@ class AsyncTranscriptGrouper(_BaseTranscriptGrouper[None | Awaitable[None]]):
 
     additional_acknowledgments extends the built-in phrases with the same
     normalization and timing thresholds as TranscriptGrouper.
+    Set preserve_delta_spacing=True to keep the supplied spacing when speech
+    resumes after an interruption.
 
     Use async with, await push(event), and await close(). Register synchronous
     or asynchronous callbacks with on/once. Handlers run sequentially on the
@@ -208,6 +216,7 @@ class AsyncTranscriptGrouper(_BaseTranscriptGrouper[None | Awaitable[None]]):
         backchannel_max_duration_ms: float | None = None,
         backchannel_isolation_ms: float | None = None,
         additional_acknowledgments: Sequence[str] | None = None,
+        preserve_delta_spacing: bool = False,
     ) -> None:
         super().__init__(
             _options(
@@ -216,6 +225,7 @@ class AsyncTranscriptGrouper(_BaseTranscriptGrouper[None | Awaitable[None]]):
                 backchannel_max_duration_ms,
                 backchannel_isolation_ms,
                 additional_acknowledgments,
+                preserve_delta_spacing,
             )
         )
         self._loop: asyncio.AbstractEventLoop | None = None

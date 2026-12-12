@@ -3,14 +3,15 @@ from __future__ import annotations
 import sys
 import itertools
 import subprocess
-from typing import Callable, Sequence, AsyncIterator
+from typing import Callable, AsyncIterator
 from pathlib import Path
+from typing_extensions import Unpack
 
 import pytest
 
 from openai.types.live import ServerEvent
 
-from .helpers import FakeClock, Recording, ClockGrouper, AsyncClockGrouper, push, text, close, event
+from .helpers import FakeClock, Recording, ClockGrouper, GrouperOptions, AsyncClockGrouper, push, text, close, event
 
 _ITEM_IDS = itertools.count()
 
@@ -22,13 +23,9 @@ def fragment(speaker: str, value: str, start: int, end: int | None = None) -> Se
 
 
 class Transcript:
-    def __init__(
-        self, async_mode: bool, additional_acknowledgments: Sequence[str] | None = None, **options: float
-    ) -> None:
+    def __init__(self, async_mode: bool, **options: Unpack[GrouperOptions]) -> None:
         self.clock = FakeClock()
-        self.grouper = (AsyncClockGrouper if async_mode else ClockGrouper)(
-            self.clock, additional_acknowledgments=additional_acknowledgments, **options
-        )
+        self.grouper = (AsyncClockGrouper if async_mode else ClockGrouper)(self.clock, **options)
         self.recording = Recording(self.grouper, self.clock)
 
     async def feed(self, *events: ServerEvent) -> None:
@@ -56,8 +53,8 @@ Factory = Callable[..., Transcript]
 async def make_transcript(request: pytest.FixtureRequest) -> AsyncIterator[Factory]:
     transcripts: list[Transcript] = []
 
-    def make(additional_acknowledgments: Sequence[str] | None = None, **options: float) -> Transcript:
-        transcript = Transcript(request.param, additional_acknowledgments=additional_acknowledgments, **options)
+    def make(**options: Unpack[GrouperOptions]) -> Transcript:
+        transcript = Transcript(request.param, **options)
         transcripts.append(transcript)
         return transcript
 
@@ -430,6 +427,41 @@ async def test_separator_only_applies_when_user_resumes(
         start = 400 + index * duration
         await t.feed(fragment("user", part, start, start + duration))
     await t.finish(("user", "My code is 12345"))
+
+
+@pytest.mark.parametrize(
+    "before,after,display",
+    [
+        ("I saw a green", "house.", "I saw a green house."),
+        ("I saw a green", " house.", "I saw a green house."),
+        ("Tell me", "more", "Tell me more"),
+        ("Code 12", "345", "Code 12 345"),
+        ("北", "京", "北 京"),
+    ],
+)
+async def test_preserve_delta_spacing(make_transcript: Factory, before: str, after: str, display: str) -> None:
+    events = [fragment("user", before, 0), fragment("assistant", "mhm", 200), fragment("user", after, 400)]
+    default = make_transcript()
+    literal = make_transcript(preserve_delta_spacing=True)
+    for transcript, expected in [(literal, before + after), (default, display)]:
+        await transcript.feed(*events)
+        await transcript.finish(("user", expected))
+        assert [item.text for item in transcript.recording.updated] == [before, expected]
+        assert transcript.recording.closed[0].segment.end_ms == 600
+
+
+async def test_preserve_delta_spacing_across_repeated_acknowledgments(make_transcript: Factory) -> None:
+    t = make_transcript(preserve_delta_spacing=True)
+    await t.feed(
+        fragment("user", "I saw a green", 0),
+        fragment("assistant", "mhm", 200, 600),
+        fragment("user", "h", 400),
+        fragment("assistant", "okay", 600),
+        fragment("user", "ouse", 800),
+        fragment("user", " today.", 1000),
+        fragment("assistant", "Where?", 2000),
+    )
+    await t.finish(("user", "I saw a greenhouse today."), ("assistant", "Where?"))
 
 
 @pytest.mark.parametrize("input_first", [True, False])

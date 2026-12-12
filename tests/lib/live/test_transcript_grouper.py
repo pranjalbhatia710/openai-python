@@ -13,6 +13,15 @@ from .helpers import FakeClock, Recording, ClockGrouper, AsyncClockGrouper, push
 
 
 @pytest.mark.parametrize("factory", [TranscriptGrouper, AsyncTranscriptGrouper])
+@pytest.mark.parametrize("value", [1, "false", None])
+def test_invalid_preserve_delta_spacing(
+    factory: type[TranscriptGrouper] | type[AsyncTranscriptGrouper], value: object
+) -> None:
+    with pytest.raises(OpenAIError, match="preserve_delta_spacing"):
+        factory(preserve_delta_spacing=cast(Any, value))
+
+
+@pytest.mark.parametrize("factory", [TranscriptGrouper, AsyncTranscriptGrouper])
 @pytest.mark.parametrize(
     "key", ["min_turn_separation_ms", "assistant_silence_ms", "backchannel_max_duration_ms", "backchannel_isolation_ms"]
 )

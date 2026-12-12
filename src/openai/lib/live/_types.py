@@ -39,6 +39,7 @@ class TranscriptGrouperOptions:
     backchannel_max_duration_ms: float = 1000
     backchannel_isolation_ms: float = 2000
     additional_acknowledgments: tuple[str, ...] = ()
+    preserve_delta_spacing: bool = False
 
 
 @dataclass(frozen=True)

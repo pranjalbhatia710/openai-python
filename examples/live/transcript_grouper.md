@@ -53,7 +53,16 @@ text do not restart inactivity. Malformed transcript fields raise `OpenAIError`.
 Keep the raw event stream separately when a lossless transcript is required:
 the default policy can suppress brief overlapping acknowledgments such as “mhm”.
 
-Constructor options are milliseconds and preserve the TypeScript defaults:
+By default the grouper can insert a space when a speaker resumes after an
+interruption. If the input already includes word spacing, use
+`TranscriptGrouper(preserve_delta_spacing=True)` or
+`AsyncTranscriptGrouper(preserve_delta_spacing=True)`. After a brief
+acknowledgment, `"green"` and `"house"` then produce `"greenhouse"`, while
+`"green"` and `" house"` produce `"green house"`. This setting also joins
+`"Tell me"` and `"more"` as `"Tell memore"` if the space is missing.
+It leaves speaker grouping and acknowledgment suppression unchanged.
+
+Timing options use milliseconds and preserve the TypeScript defaults.
 
 | Option | Default |
 | --- | --- |

@@ -154,7 +154,11 @@ class TranscriptGrouping:
             return self._emit(self._current)
         if fragment.speaker == self._current.speaker:
             # Only the first delta after an interruption needs a separator.
-            separate = self._buffered is not None and self._current.last_resume_ms is None
+            separate = (
+                self._buffered is not None
+                and self._current.last_resume_ms is None
+                and not self._options.preserve_delta_spacing
+            )
             if self._buffered is not None:
                 self._current.last_resume_ms = fragment.start_ms
             self._append(self._current, fragment, separate)

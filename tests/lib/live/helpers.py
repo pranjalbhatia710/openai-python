@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable, Sequence, cast
 from dataclasses import dataclass
-from typing_extensions import override
+from typing_extensions import Unpack, TypedDict, override
 
 from openai._models import construct_type_unchecked
 from openai.lib.live import TranscriptGrouper, TranscriptSegment, AsyncTranscriptGrouper, TranscriptSegmentClosedEvent
@@ -73,12 +73,19 @@ class FakeClock:
         self.now = target
 
 
+class GrouperOptions(TypedDict, total=False):
+    min_turn_separation_ms: float
+    assistant_silence_ms: float
+    backchannel_max_duration_ms: float
+    backchannel_isolation_ms: float
+    additional_acknowledgments: Sequence[str] | None
+    preserve_delta_spacing: bool
+
+
 class ClockGrouper(TranscriptGrouper):
-    def __init__(
-        self, clock: FakeClock, additional_acknowledgments: Sequence[str] | None = None, **options: float
-    ) -> None:
+    def __init__(self, clock: FakeClock, **options: Unpack[GrouperOptions]) -> None:
         self.clock = clock
-        super().__init__(additional_acknowledgments=additional_acknowledgments, **options)
+        super().__init__(**options)
 
     @override
     def _now(self) -> float:
@@ -90,11 +97,9 @@ class ClockGrouper(TranscriptGrouper):
 
 
 class AsyncClockGrouper(AsyncTranscriptGrouper):
-    def __init__(
-        self, clock: FakeClock, additional_acknowledgments: Sequence[str] | None = None, **options: float
-    ) -> None:
+    def __init__(self, clock: FakeClock, **options: Unpack[GrouperOptions]) -> None:
         self.clock = clock
-        super().__init__(additional_acknowledgments=additional_acknowledgments, **options)
+        super().__init__(**options)
 
     @override
     def _now(self) -> float:
