@@ -56,6 +56,7 @@ class _Turn:
     emitted: bool = False
     can_drop_as_backchannel: bool = True
     last_resume_ms: int | None = None
+    following_acknowledgment: _Turn | None = None
 
 
 class TranscriptGrouping:
@@ -102,8 +103,10 @@ class TranscriptGrouping:
             self._current is not None
             and self._buffered is not None
             and time_ms >= self._current.end_ms + self._options.min_turn_separation_ms
-            and not self._keep_backchannel(time_ms)
         ):
+            self._resolve_acknowledgments()
+            if self._keep_backchannel(time_ms):
+                return []
             self._buffered = self._maybe_drop_backchannel(time_ms)
             if self._buffered is not None:
                 return self._promote()
@@ -134,6 +137,7 @@ class TranscriptGrouping:
         return None
 
     def close(self, time_ms: float, reason: TranscriptSegmentCloseReason) -> list[GroupingUpdate]:
+        self._resolve_acknowledgments()
         buffered = self._maybe_drop_backchannel(time_ms)
         events = self._finish_current(reason)
         self._buffered = None
@@ -155,18 +159,28 @@ class TranscriptGrouping:
                 self._current.last_resume_ms = fragment.start_ms
             self._append(self._current, fragment, separate)
             return self._emit(self._current)
+        resumed_at = self._current.last_resume_ms
+        separation = fragment.start_ms - self._current.end_ms
+        if self._buffered is not None and self._buffered.following_acknowledgment is not None:
+            following = self._buffered.following_acknowledgment
+            if separation < self._options.min_turn_separation_ms and self._continues_phrase(
+                following, fragment, resumed_at
+            ):
+                self._append(following, fragment)
+                self._buffer(fragment, self._possible_acknowledgment(fragment))
+                return []
+            self._resolve_acknowledgments()
         # A simultaneous acknowledgment can be processed after the resumed
         # speech. Only a later interruption should insert another separator.
-        if self._current.last_resume_ms != fragment.start_ms:
+        if resumed_at != fragment.start_ms:
             self._current.last_resume_ms = None
         if self._current.speaker == "user" and self._user_continued():
             self._buffered = None
-        separation = fragment.start_ms - self._current.end_ms
         if self._current.speaker == "assistant":
             self._buffer(fragment)
             return self._promote()
         if separation < self._options.min_turn_separation_ms:
-            self._buffer(fragment, self._possible_acknowledgment(fragment))
+            self._buffer_overlap(fragment, resumed_at)
             return []
         if self._buffered is not None and self._standalone_acknowledgment(fragment, self._buffered):
             self._buffer(fragment, True)
@@ -209,6 +223,47 @@ class TranscriptGrouping:
         )
         turn.text += separator + fragment.text
         turn.end_ms = max(turn.end_ms, fragment.end_ms)
+
+    def _continues_phrase(self, previous: _Turn, fragment: TranscriptFragment, resumed_at: int | None) -> bool:
+        if resumed_at is None or resumed_at == fragment.start_ms:
+            return True
+        if fragment.start_ms > previous.end_ms:
+            return False
+        # User speech can overlap a word split across deltas. Only start a
+        # new acknowledgment if the two cannot be one phrase ("ok" + "ay").
+        return (
+            not self._standalone_acknowledgment(previous)
+            or self._acknowledgment_prefix(previous.text + fragment.text)
+            or not self._acknowledgment_prefix(fragment.text)
+        )
+
+    def _buffer_overlap(self, fragment: TranscriptFragment, resumed_at: int | None) -> None:
+        # A second acknowledgment can start while the first one is still
+        # buffered. Keep the original text until we know the full phrase.
+        previous = self._buffered
+        if (
+            previous is not None
+            and resumed_at is not None
+            and previous.start_ms < resumed_at < fragment.start_ms
+            and previous.can_drop_as_backchannel
+            and self._standalone_acknowledgment(previous)
+        ):
+            previous.following_acknowledgment = self._new_turn(fragment)
+        self._buffer(fragment, self._possible_acknowledgment(fragment))
+
+    def _resolve_acknowledgments(self) -> None:
+        # Wait for a speech boundary before deciding whether the second
+        # phrase is a separate acknowledgment. "yes" may grow into "yesterday".
+        turn = self._buffered
+        if turn is None or turn.following_acknowledgment is None:
+            return
+        following = turn.following_acknowledgment
+        turn.following_acknowledgment = None
+        if (
+            self._standalone_acknowledgment(following)
+            and _normalize_acknowledgment(turn.text) not in self._acknowledgments
+        ):
+            self._buffered = following
 
     def _buffer(self, fragment: TranscriptFragment, can_drop: bool | None = None) -> None:
         if self._buffered is not None:
@@ -307,7 +362,7 @@ class TranscriptGrouping:
             return self._buffered
         return None if self._buffered.can_drop_as_backchannel else self._buffered
 
-    def _standalone_acknowledgment(self, fragment: TranscriptFragment, previous: _Turn | None = None) -> bool:
+    def _standalone_acknowledgment(self, fragment: TranscriptFragment | _Turn, previous: _Turn | None = None) -> bool:
         return (
             fragment.end_ms - (previous.start_ms if previous is not None else fragment.start_ms)
             < self._options.backchannel_max_duration_ms
@@ -315,11 +370,13 @@ class TranscriptGrouping:
             in self._acknowledgments
         )
 
+    def _acknowledgment_prefix(self, text: str) -> bool:
+        text = _normalize_acknowledgment(text)
+        return bool(text) and any(ack.startswith(text) for ack in self._acknowledgments)
+
     def _possible_acknowledgment(self, fragment: TranscriptFragment) -> bool:
-        text = _normalize_acknowledgment((self._buffered.text if self._buffered is not None else "") + fragment.text)
-        return (
-            fragment.end_ms - (self._buffered.start_ms if self._buffered is not None else fragment.start_ms)
-            < self._options.backchannel_max_duration_ms
-            and bool(text)
-            and any(ack.startswith(text) for ack in self._acknowledgments)
-        )
+        start = self._buffered.start_ms if self._buffered is not None else fragment.start_ms
+        if fragment.end_ms - start >= self._options.backchannel_max_duration_ms:
+            return False
+        prefix = self._buffered.text if self._buffered is not None else ""
+        return self._acknowledgment_prefix(prefix + fragment.text)

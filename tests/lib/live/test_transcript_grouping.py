@@ -453,18 +453,133 @@ async def test_first_resume_after_overlapping_acknowledgment(make_transcript: Fa
 
 
 @pytest.mark.parametrize("ack_end", [599, 600, 601])
-async def test_another_interruption_can_add_a_new_separator(make_transcript: Factory, ack_end: int) -> None:
+@pytest.mark.parametrize("parts", [("okay",), ("o", "kay"), (" ", "okay")])
+async def test_another_interruption_can_add_a_new_separator(
+    make_transcript: Factory, ack_end: int, parts: tuple[str, ...]
+) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, ack_end),
+        fragment("user", "two", 400),
+    )
+    duration = 200 // len(parts)
+    for index, part in enumerate(parts):
+        start = 600 + index * duration
+        await t.feed(fragment("assistant", part, start, start + duration))
+    await t.feed(fragment("user", "now", 800))
+    await t.finish(("user", "Order two now"))
+
+
+@pytest.mark.parametrize("start", [699, 700])
+@pytest.mark.parametrize("first,second", [("o", "kay"), ("ok", "ay"), (" yes", "terday"), (" ", "yesterday")])
+async def test_user_continues_during_second_phrase(
+    make_transcript: Factory, start: int, first: str, second: str
+) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, 600),
+        fragment("user", "two", 400),
+        fragment("assistant", first, 600, 700),
+        fragment("user", "no", start, 800),
+        fragment("assistant", second, 700, 800),
+        fragment("user", "w", 800, 1000),
+    )
+    if first + second == "okay":
+        await t.finish(("user", "Order two now"))
+    else:
+        await t.finish(("user", "Order two now"), ("assistant", "mhm yesterday"))
+
+
+@pytest.mark.parametrize("second_end", [800, 1000, 1001])
+@pytest.mark.parametrize("user_end", [1000, 1001])
+@pytest.mark.parametrize("parts", [("right",), ("r", "ight")])
+async def test_repeated_interruptions_keep_word_boundaries(
+    make_transcript: Factory, second_end: int, user_end: int, parts: tuple[str, ...]
+) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, 600),
+        fragment("user", "two", 400),
+        fragment("assistant", "okay", 600, second_end),
+        fragment("user", "now", 800, user_end),
+    )
+    for index, part in enumerate(parts):
+        await t.feed(fragment("assistant", part, 1000 + index * 100, 1200))
+    await t.feed(fragment("user", "please", 1200))
+    await t.finish(("user", "Order two now please"))
+
+
+async def test_second_acknowledgment_obeys_isolation_timer(make_transcript: Factory) -> None:
+    t = make_transcript()
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, 600),
+        fragment("user", "two", 400),
+        fragment("assistant", "okay", 600),
+    )
+    await t.advance(3000)
+    await t.finish(("user", "Order two"))
+
+
+@pytest.mark.parametrize("ack_end", [599, 600, 601])
+async def test_keep_last_acknowledgment_when_user_stops(make_transcript: Factory, ack_end: int) -> None:
     t = make_transcript()
     await t.feed(
         fragment("user", "Order", 0),
         fragment("assistant", "mhm", 200, ack_end),
         fragment("user", "two", 400),
         fragment("assistant", "okay", 600),
-        fragment("user", "now", 800),
     )
-    await close(t.grouper)
-    user_text = [item.segment.text for item in t.recording.closed if item.segment.speaker == "user"]
-    assert user_text == ["Order two now"]
+    await t.finish(("user", "Order two"), ("assistant", "okay"))
+    assert t.recording.closed[-1].segment.start_ms == 600
+
+
+@pytest.mark.parametrize("limit", [600, 1000])
+@pytest.mark.parametrize("first,second", [("yes", "terday"), ("mm", " hmm"), ("ok", "ay"), ("m", "hm")])
+async def test_keep_single_assistant_phrase_across_user_speech(
+    make_transcript: Factory, first: str, second: str, limit: int
+) -> None:
+    t = make_transcript(backchannel_max_duration_ms=limit)
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", first, 200, 600),
+        fragment("user", "two", 400),
+        fragment("assistant", second, 600),
+    )
+    await t.finish(("user", "Order two"), ("assistant", first + second))
+
+
+@pytest.mark.parametrize("parts", [(" yesterday",), (" yes", "terday")])
+async def test_acknowledgment_prefix_is_not_a_second_acknowledgment(
+    make_transcript: Factory, parts: tuple[str, ...]
+) -> None:
+    t = make_transcript()
+    await t.feed(fragment("user", "Order", 0), fragment("assistant", "mhm", 200, 600), fragment("user", "two", 400))
+    for index, part in enumerate(parts):
+        await t.feed(fragment("assistant", part, 600 + index * 100, 800))
+    await t.finish(("user", "Order two"), ("assistant", "mhm yesterday"))
+    assert t.recording.closed[-1].segment.start_ms == 200
+
+
+async def test_keep_uninterrupted_acknowledgments(make_transcript: Factory) -> None:
+    t = make_transcript()
+    await t.feed(fragment("user", "Order", 0), fragment("assistant", "mhm", 200, 600))
+    await t.feed(fragment("assistant", " okay", 600))
+    await t.finish(("user", "Order"), ("assistant", "mhm okay"))
+
+
+async def test_keep_both_acknowledgments_when_suppression_disabled(make_transcript: Factory) -> None:
+    t = make_transcript(backchannel_max_duration_ms=0)
+    await t.feed(
+        fragment("user", "Order", 0),
+        fragment("assistant", "mhm", 200, 600),
+        fragment("user", "two", 400),
+        fragment("assistant", " okay", 600),
+    )
+    await t.finish(("user", "Order two"), ("assistant", "mhm okay"))
 
 
 @pytest.mark.parametrize("gap", [499, 500, 501])
